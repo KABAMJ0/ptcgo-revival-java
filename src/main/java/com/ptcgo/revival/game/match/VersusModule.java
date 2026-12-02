@@ -62,6 +62,8 @@ public final class VersusModule {
         com.ptcgo.revival.game.effects.GeneratedStandardBatch.register(r);
         com.ptcgo.revival.game.effects.GeneratedStandardBatch2.register(r);
         com.ptcgo.revival.game.effects.Swsh1Attacks.register(r);
+        // Last: the SWSH7 hand port supersedes the generated rows for the same Evolving Skies attacks.
+        com.ptcgo.revival.game.effects.Swsh7Attacks.register(r);
         return r;
     }
 

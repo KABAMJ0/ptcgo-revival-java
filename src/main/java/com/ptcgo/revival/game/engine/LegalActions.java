@@ -136,6 +136,26 @@ public final class LegalActions {
         return cost;
     }
 
+    /** Extra [C] that live temporary passives add to {@code pokemon}'s attack costs. */
+    public static int extraAttackCost(Board board, TurnState state, CardEntity pokemon) {
+        int extra = 0;
+        for (var p : state.livePassives()) {
+            CardEntity carrier = board.card(p.carrierId());
+            if (carrier != null) extra += p.passive().extraAttackCost(pokemon, carrier);
+        }
+        return extra;
+    }
+
+    /** The printed retreat cost plus any temporary raise (Python {@code effective_retreat_cost}). */
+    public static int effectiveRetreatCost(Board board, TurnState state, CardEntity pokemon) {
+        int cost = Math.max(0, pokemon.getInt(Attr.RETREAT_COST, 0));
+        for (var p : state.livePassives()) {
+            CardEntity carrier = board.card(p.carrierId());
+            if (carrier != null) cost += p.passive().extraRetreatCost(pokemon, carrier);
+        }
+        return Math.max(0, cost);
+    }
+
     // ---- main computation ------------------------------------------------------------------------
 
     public static List<LegalAction> compute(Board board, TurnState state, String playerId, String gameId,
@@ -183,6 +203,7 @@ public final class LegalActions {
                         || inPlay.isEmpty()) continue;
                 List<CardEntity> targets = new ArrayList<>();
                 for (CardEntity p : inPlay) {
+                    if (state.attachRestricted(p.entityId)) continue;
                     if (!state.energyAttached || p.entityId.equals(state.alphaGrowthTarget)) targets.add(p);
                 }
                 if (!targets.isEmpty()) {
@@ -300,7 +321,10 @@ public final class LegalActions {
             if (state.turnNumber == 1 && (spec == null || !spec.usableFirstTurn())) continue;
             if (isGxAttack(row) && state.gxAttackUsed.contains(playerId)) continue;
             if (spec != null && spec.condition() != null && !spec.condition().test(board, state, playerId, active)) continue;
-            if (attackCostSatisfied(costOf(row), energies)) {
+            Map<String, Integer> cost = costOf(row);
+            int raise = extraAttackCost(board, state, active);
+            if (raise > 0) cost.merge("Colorless", raise, Integer::sum);
+            if (attackCostSatisfied(cost, energies)) {
                 entries.add(new LegalAction(active.entityId, id, ACTION_USE_ATTACK, SELECTION_TYPE_PANEL, List.of()));
             }
         }
@@ -312,7 +336,7 @@ public final class LegalActions {
         if (active == null || state.retreatLocked(active.entityId)) return;
         List<CardEntity> benched = board.benchPokemon(playerId);
         if (benched.isEmpty()) return;
-        int cost = Math.max(0, active.getInt(Attr.RETREAT_COST, 0));
+        int cost = effectiveRetreatCost(board, state, active);
         List<CardEntity> energies = Board.attachedEnergies(active);
         if (energies.stream().mapToInt(LegalActions::energyProvidedCount).sum() < cost) return;
         // New active FIRST, cost LAST: the Done button only renders on a node with no successor.

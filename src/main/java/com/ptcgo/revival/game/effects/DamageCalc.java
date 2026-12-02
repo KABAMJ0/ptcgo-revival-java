@@ -34,6 +34,13 @@ public final class DamageCalc {
     public boolean weaknessHit;
     public boolean resistanceHit;
     public boolean prevented;
+    /** "Not affected by any effects on your opponent's Active Pokemon": defender-side hooks are skipped. */
+    public boolean ignoreTargetEffects;
+
+    /** Per-hit options of Python {@code deal_damage} (ignore_resistance / ignore_weakness / ignore_target_effects). */
+    public record Options(boolean ignoreWeakness, boolean ignoreResistance, boolean ignoreTargetEffects) {
+        public static final Options NONE = new Options(false, false, false);
+    }
 
     public DamageCalc(Board board, CardEntity attacker, CardEntity target, int base, boolean isAttack,
                       boolean applyModifiers, String attackTitle) {
@@ -67,7 +74,17 @@ public final class DamageCalc {
     /** The full pipeline. */
     public static DamageCalc compute(Board board, CardEntity attacker, CardEntity target, int base, boolean isAttack,
                                      boolean applyModifiers, String attackTitle, List<DamageModifier> modifiers) {
+        return compute(board, attacker, target, base, isAttack, applyModifiers, attackTitle, modifiers, Options.NONE);
+    }
+
+    /** The full pipeline with per-hit options. */
+    public static DamageCalc compute(Board board, CardEntity attacker, CardEntity target, int base, boolean isAttack,
+                                     boolean applyModifiers, String attackTitle, List<DamageModifier> modifiers,
+                                     Options options) {
         DamageCalc calc = new DamageCalc(board, attacker, target, base, isAttack, applyModifiers, attackTitle);
+        if (options.ignoreWeakness()) calc.weaknessApplies = false;
+        if (options.ignoreResistance()) calc.resistanceApplies = false;
+        calc.ignoreTargetEffects = options.ignoreTargetEffects();
         if (calc.isAttack) {
             for (DamageModifier m : modifiers) m.modifyDealt(calc);
             calc.amount = Math.max(0, calc.amount);
@@ -83,9 +100,9 @@ public final class DamageCalc {
                 calc.amount = Math.max(0, calc.amount - Math.max(0, calc.resistanceAmount));
             }
         }
-        for (DamageModifier m : modifiers) m.modifyTaken(calc);
+        if (!calc.ignoreTargetEffects) for (DamageModifier m : modifiers) m.modifyTaken(calc);
         calc.amount = Math.max(0, calc.amount);
-        for (DamageModifier m : modifiers) {
+        for (DamageModifier m : calc.ignoreTargetEffects ? List.<DamageModifier>of() : modifiers) {
             if (m.prevents(calc)) {
                 calc.prevented = true;
                 calc.amount = 0;
