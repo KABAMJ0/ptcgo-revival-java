@@ -111,6 +111,11 @@ public final class EffectContext {
      * no modifiers) with the counter-drop animation instead of the attack lunge.
      */
     public int dealDamage(int amount, CardEntity target, boolean asCounters) {
+        return dealDamage(amount, target, asCounters, DamageCalc.Options.NONE);
+    }
+
+    /** {@link #dealDamage(int, CardEntity, boolean)} with Python's ignore_* keywords. */
+    public int dealDamage(int amount, CardEntity target, boolean asCounters, DamageCalc.Options options) {
         CardEntity t = target != null ? target : defender();
         if (t == null || amount <= 0) return 0;
         boolean applyWr = t == defender();
@@ -119,7 +124,7 @@ public final class EffectContext {
         if (asCounters) {
             dealt = amount;
         } else {
-            calc = DamageCalc.compute(board(), source, t, amount, attack, applyWr, title, ops.registry().damageModifiers());
+            calc = DamageCalc.compute(board(), source, t, amount, attack, applyWr, title, ops.damageModifiers(), options);
             if (calc.prevented) return 0;
             dealt = calc.amount;
         }
@@ -226,7 +231,7 @@ public final class EffectContext {
      * for Asleep (waking needs all heads; Python {@code checkup_coins}).
      */
     public boolean applySpecialCondition(CardEntity target, String condition, int checkupCoins) {
-        if (target == null) return false;
+        if (target == null || effectsBlocked(target)) return false;
         if (!visualTargets.contains(target.entityId)) visualTargets.add(target.entityId);
         List<String> current = target.conditions();
         List<String> exclusive = List.of(Attr.ASLEEP, Attr.CONFUSED, Attr.PARALYZED);
@@ -255,7 +260,7 @@ public final class EffectContext {
 
     /** Locks the target's retreat through the opponent's next turn (cleared when it leaves the Active spot). */
     public void lockRetreat(CardEntity target) {
-        if (target != null) ops.lockRetreat(target);
+        if (target != null && !effectsBlocked(target)) ops.lockRetreat(target);
     }
 
     /** Pokemon in play (Active first, then Bench) for "mine", "opponent"/"theirs" or "both". */
@@ -395,5 +400,447 @@ public final class EffectContext {
     public List<CardEntity> pick(List<CardEntity> candidates, int count, int minimum, String prompt) {
         if (candidates.isEmpty() || count <= 0) return List.of();
         return ops.pickEntities(playerId, source == null ? null : source.entityId, candidates, count, minimum, prompt);
+    }
+
+    // ---- turn-scoped effects (Python effects.py: effects_blocked, locks, temporary passives) --------------------
+
+    /**
+     * Whether an opposing attack effect on {@code target} is shielded (Python {@code effects_blocked}): only effects
+     * against the other side count, and only during an attack.
+     */
+    public boolean effectsBlocked(CardEntity target) {
+        if (target == null || java.util.Objects.equals(target.owningPlayerId, playerId) || !attack) return false;
+        List<TempPassive.Installed> live;
+        try {
+            live = ops.turnState().livePassives();
+        } catch (UnsupportedOperationException e) {
+            return false;
+        }
+        for (TempPassive.Installed p : live) {
+            CardEntity carrier = board().card(p.carrierId());
+            if (carrier != null && p.passive().blocksAttackEffects(target, carrier, source)) return true;
+        }
+        return false;
+    }
+
+    /** The printed attacks of a Pokemon (PIE_ABILITIES rows of type Attack) as abilityIDs. */
+    public static List<String> attackIds(CardEntity pokemon) {
+        List<String> out = new ArrayList<>();
+        if (pokemon == null) return out;
+        for (var row : pokemon.pieAbilities()) {
+            if (!"Attack".equals(row.path("abilityType").asText(""))) continue;
+            String id = row.path("abilityID").asText("");
+            if (!id.isEmpty() && !out.contains(id)) out.add(id);
+        }
+        return out;
+    }
+
+    /** "During your next turn, this Pokemon can't attack" (Python {@code lock_all_attacks}). */
+    public void lockAllAttacks(CardEntity pokemon) {
+        if (pokemon == null) return;
+        for (String id : attackIds(pokemon)) ops.turnState().lockAttack(pokemon.entityId, id);
+    }
+
+    /** "The Defending Pokemon can't attack during your opponent's next turn" (Python {@code lock_defender_attacks}). */
+    public boolean lockDefenderAttacks(CardEntity target) {
+        CardEntity t = target != null ? target : defender();
+        if (t == null || effectsBlocked(t)) return false;
+        var state = ops.turnState();
+        for (String id : attackIds(t)) state.lockAttackThrough(t.entityId, id, state.turnNumber + 1);
+        return true;
+    }
+
+    /** Python {@code add_passive_through_opponents_turn}. */
+    public void addPassiveThroughOpponentsTurn(CardEntity target, TempPassive passive) {
+        if (target == null) return;
+        var state = ops.turnState();
+        state.addTemporaryPassive(passive, target.entityId, state.turnNumber + 1, attack);
+    }
+
+    /** Python {@code add_passive_through_own_next_turn}. */
+    public void addPassiveThroughOwnNextTurn(CardEntity target, TempPassive passive) {
+        if (target == null) return;
+        var state = ops.turnState();
+        state.addTemporaryPassive(passive, target.entityId, state.turnNumber + 2, attack);
+    }
+
+    /** "Energy can't be attached from your opponent's hand to the Defending Pokemon" (Python {@code restrict_attachments}). */
+    public void restrictAttachments(CardEntity target) {
+        if (target != null) ops.turnState().restrictAttachments(target.entityId, null);
+    }
+
+    /** Smokescreen: the target flips before attacking next turn; tails = no attack (Python {@code require_attack_flip}). */
+    public void requireAttackFlip(CardEntity target) {
+        if (target != null) ops.turnState().setAttackFlipCheck(target.entityId, null, title == null ? "" : title, 1);
+    }
+
+    /** "Take another turn after this one. (Skip Pokemon Checkup.)" (Python {@code take_extra_turn}). */
+    public void takeExtraTurn() {
+        ops.turnState().extraTurnPending = true;
+    }
+
+    /** Pokemon of a player knocked out by attacks during the last turn (Python {@code kos_suffered_last_turn}). */
+    public int kosSufferedLastTurn(String pid) {
+        int n = 0;
+        for (var left : ops.turnState().pokemonLeftPlayLastTurn) {
+            if (java.util.Objects.equals(left.ownerId(), pid) && Boolean.TRUE.equals(left.byAttack())) n++;
+        }
+        return n;
+    }
+
+    /** Removes every Special Condition (Python {@code cure_all_conditions}); true if any were removed. */
+    public boolean cureAllConditions(CardEntity target) {
+        if (target == null || target.conditions().isEmpty()) return false;
+        target.setConditions(List.of());
+        ops.conditions().clear(target.entityId);
+        queue(Msgs.entityIdDataEffect(ops.gameId(), "Target", target.entityId), null, GameSequence.REMOVE_SPECIAL_CONDITION);
+        queue(Msgs.conditionAttribute(ops.gameId(), target), null, GameSequence.REMOVE_SPECIAL_CONDITION);
+        return true;
+    }
+
+    // ---- choices ------------------------------------------------------------------------------------------------
+
+    /** Yes/No dialog (Python {@code ask_yes_no}). */
+    public boolean askYesNo(String prompt) {
+        return ops.promptChoice(playerId, prompt, List.of(com.ptcgo.revival.game.wire.GameConstants.PROMPT_YES,
+                com.ptcgo.revival.game.wire.GameConstants.PROMPT_NO)) == 0;
+    }
+
+    /** "Choose 1" menu (Python {@code choose}); returns the picked index. */
+    public int choose(String prompt, List<String> buttons) {
+        return ops.promptChoice(playerId, prompt, buttons);
+    }
+
+    /** One Pokemon from the candidates (Python {@code choose_pokemon}); null when there are none. */
+    public CardEntity choosePokemon(List<CardEntity> candidates, String prompt) {
+        if (candidates == null || candidates.isEmpty()) return null;
+        List<CardEntity> picked = chooseCards(candidates, 1, 1, prompt);
+        return picked.isEmpty() ? candidates.get(0) : picked.get(0);
+    }
+
+    /** One Pokemon picked by another player (the opponent switching; Python {@code choose_pokemon(player_id=...)}). */
+    public CardEntity choosePokemonFor(String pid, List<CardEntity> candidates, String prompt) {
+        if (candidates == null || candidates.isEmpty()) return null;
+        List<CardEntity> picked = ops.pickEntities(pid, source == null ? null : source.entityId, candidates, 1, 1, prompt);
+        return picked.isEmpty() ? candidates.get(0) : picked.get(0);
+    }
+
+    /** Card pick in the browser over {@code display} with only {@code cards} selectable (Python {@code display_cards}). */
+    public List<CardEntity> chooseCardsDisplayed(List<CardEntity> cards, List<CardEntity> display, int count,
+                                                 Integer minimum, String prompt) {
+        if ((cards.isEmpty() && display.isEmpty()) || count <= 0) return List.of();
+        int min = minimum == null ? Math.min(count, cards.size()) : Math.min(minimum, cards.size());
+        if (cards.isEmpty()) {
+            // A look/search with nothing pickable still shows the cards.
+            ops.pickCards(playerId, source == null ? null : source.entityId, cards, display, count, 0, prompt);
+            return List.of();
+        }
+        return ops.pickCards(playerId, source == null ? null : source.entityId, cards, display, count, min, prompt);
+    }
+
+    // ---- zones --------------------------------------------------------------------------------------------------
+
+    public List<CardEntity> hand(String pid) {
+        return board().cardsIn(pid, "hand");
+    }
+
+    public List<CardEntity> discardPile(String pid) {
+        return board().cardsIn(pid, "discard");
+    }
+
+    public List<CardEntity> deck(String pid) {
+        return board().cardsIn(pid, "deck");
+    }
+
+    public CardEntity stadiumInPlay() {
+        var area = board().globalArea("activeStadium");
+        if (area == null) return null;
+        for (var c : area.children) if (c instanceof CardEntity ce) return ce;
+        return null;
+    }
+
+    /** Browses the deck (whole deck shown, matches selectable); no move or shuffle (Python {@code search_deck}). */
+    public List<CardEntity> searchDeck(java.util.function.Predicate<CardEntity> pred, int count, int minimum, String prompt) {
+        List<CardEntity> deck = deck(playerId);
+        List<CardEntity> matches = new ArrayList<>();
+        for (CardEntity c : deck) if (pred == null || pred.test(c)) matches.add(c);
+        if (deck.isEmpty()) return List.of();
+        return chooseCardsDisplayed(matches, deck, count, minimum, prompt);
+    }
+
+    /** Shuffles a deck and queues the Shuffled animation (Python {@code shuffle_deck}). */
+    public void shuffleDeck(String pid) {
+        String who = pid == null ? playerId : pid;
+        board().shuffleDeck(who);
+        var deck = board().area(who, "deck");
+        if (deck != null) queue(Msgs.shuffled(ops.gameId(), deck.entityId), null, GameSequence.GROUPED_MOVE);
+    }
+
+    private void queueRevealBatch(List<Object[]> entries, String viewer) {
+        for (Object[] e : entries) queue(Msgs.entityIntroduced(ops.gameId(), (CardEntity) e[0]), viewer, GameSequence.SERIAL_SEQUENCE);
+        for (Object[] e : entries) {
+            queue(Msgs.revealCardToAll(ops.gameId(), ((CardEntity) e[0]).entityId, true), viewer, GameSequence.GROUPED_MOVE);
+            queue(e[1], viewer, GameSequence.GROUPED_MOVE);
+        }
+    }
+
+    private void queueIntroAndMove(CardEntity card, String destId, int position) {
+        queue(Msgs.entityIntroduced(ops.gameId(), card), null, GameSequence.SERIAL_SEQUENCE);
+        queue(Msgs.entityMoved(board(), card.entityId, destId, position), null, GameSequence.GROUPED_MOVE);
+    }
+
+    /** Resets a Pokemon leaving play: effects, damage (Python reset_pokemon_damage). */
+    private void resetLeavingPokemon(CardEntity card) {
+        if (!card.isPokemon()) return;
+        ops.clearPokemonState(card);
+        card.set(Attr.HP, card.maxHp());
+    }
+
+    /** Moves cards into their owner's hand; a Pokemon brings its whole stack (Python {@code put_in_hand}). */
+    public void putInHand(List<CardEntity> cards, boolean reveal) {
+        List<CardEntity> expanded = new ArrayList<>();
+        for (CardEntity c : cards) {
+            if (!expanded.contains(c)) expanded.add(c);
+            if (c.isPokemon() && c.parent instanceof com.ptcgo.revival.game.model.PlayArea) {
+                for (CardEntity rider : Board.stackDescendants(c)) if (!expanded.contains(rider)) expanded.add(rider);
+            }
+        }
+        Map<String, List<Object[]>> batches = new java.util.LinkedHashMap<>();
+        for (CardEntity card : expanded) {
+            String owner = card.owningPlayerId != null ? card.owningPlayerId : playerId;
+            var hand = board().area(owner, "hand");
+            if (hand == null) continue;
+            int position = hand.children.size();
+            if (!board().moveCard(card.entityId, hand.entityId)) continue;
+            resetLeavingPokemon(card);
+            Map<String, Object> move = Msgs.entityMoved(board(), card.entityId, hand.entityId, position);
+            String opp = board().opponentOf(owner);
+            if (reveal) {
+                batches.computeIfAbsent(owner, k -> new ArrayList<>()).add(new Object[] {card, move});
+                if (opp != null) batches.computeIfAbsent(opp, k -> new ArrayList<>()).add(new Object[] {card, move});
+            } else {
+                queue(Msgs.entityIntroduced(ops.gameId(), card), owner, null);
+                queue(move, owner, null);
+                if (opp != null) queue(move, opp, null);
+            }
+        }
+        for (var e : batches.entrySet()) queueRevealBatch(e.getValue(), e.getKey());
+    }
+
+    /** Reveals cards where they sit to every viewer they are hidden from (Python {@code reveal_cards}). */
+    public void revealCards(List<CardEntity> cards) {
+        Map<String, List<Object[]>> batches = new java.util.LinkedHashMap<>();
+        for (CardEntity card : cards) {
+            if (!(card.parent instanceof com.ptcgo.revival.game.model.Entity parent)) continue;
+            int position = Math.max(0, parent.children.indexOf(card));
+            List<String> viewers = new ArrayList<>();
+            for (String pid : board().playerIds) if (card.isHiddenFrom(pid)) viewers.add(pid);
+            Map<String, Object> move = Msgs.entityMoved(board(), card.entityId, parent.entityId, position);
+            for (String v : viewers) batches.computeIfAbsent(v, k -> new ArrayList<>()).add(new Object[] {card, move});
+        }
+        for (var e : batches.entrySet()) queueRevealBatch(e.getValue(), e.getKey());
+    }
+
+    /** Moves cards into a deck, then shuffles it (Python {@code shuffle_into_deck}). */
+    public void shuffleIntoDeck(List<CardEntity> cards, String pid) {
+        String who = pid == null ? playerId : pid;
+        var deck = board().area(who, "deck");
+        if (deck == null) return;
+        for (CardEntity card : new ArrayList<>(cards)) {
+            int position = deck.children.size();
+            if (!board().moveCard(card.entityId, deck.entityId)) continue;
+            resetLeavingPokemon(card);
+            queue(Msgs.entityMoved(board(), card.entityId, deck.entityId, position), null, GameSequence.GROUPED_MOVE);
+        }
+        shuffleDeck(who);
+    }
+
+    /** Discards {@code count} random cards from a player's hand (Python {@code discard_random_from_hand}). */
+    public List<CardEntity> discardRandomFromHand(String pid, int count) {
+        List<CardEntity> hand = new ArrayList<>(hand(pid));
+        if (hand.isEmpty() || count <= 0) return List.of();
+        List<CardEntity> picks = new ArrayList<>();
+        for (int i = 0; i < count && !hand.isEmpty(); i++) picks.add(hand.remove(ops.rng().nextInt(hand.size())));
+        discardCards(picks);
+        return picks;
+    }
+
+    /** Puts a Pokemon from a non-hand zone onto its owner's Bench (Python {@code bench_pokemon}). */
+    public boolean benchPokemon(CardEntity card) {
+        if (card == null || !card.isPokemon()) return false;
+        String owner = card.owningPlayerId != null ? card.owningPlayerId : playerId;
+        var bench = board().area(owner, "bench");
+        if (bench == null || bench.children.size() >= ops.benchCapacity(owner)) return false;
+        int position = board().freeBenchSlot(owner);
+        if (!board().moveCard(card.entityId, bench.entityId)) return false;
+        try {
+            ops.turnState().markEnteredPlay(card.entityId);
+        } catch (UnsupportedOperationException ignored) {
+            // test stubs without turn state
+        }
+        queueIntroAndMove(card, bench.entityId, position);
+        return true;
+    }
+
+    /** Attaches an Energy card from any zone (Python {@code attach_energy}; not the once-per-turn attach). */
+    public boolean attachEnergy(CardEntity energy, CardEntity pokemon) {
+        if (energy == null || pokemon == null) return false;
+        int position = pokemon.children.size();
+        if (!board().attachCard(energy.entityId, pokemon.entityId)) return false;
+        try {
+            energy.attachedOnTurn = ops.turnState().turnNumber;
+        } catch (UnsupportedOperationException ignored) {
+            // test stubs without turn state
+        }
+        queueIntroAndMove(energy, pokemon.entityId, position);
+        return true;
+    }
+
+    /** Moves an attached Energy to another Pokemon in play (Python {@code move_energy}). */
+    public boolean moveEnergy(CardEntity energy, CardEntity to) {
+        if (energy == null || to == null || energy.parent == to) return false;
+        int position = to.children.size();
+        if (!board().attachCard(energy.entityId, to.entityId)) return false;
+        queue(Msgs.entityMoved(board(), energy.entityId, to.entityId, position), null, GameSequence.GROUPED_MOVE);
+        return true;
+    }
+
+    /**
+     * Swaps a player's Active with one of their Benched Pokemon (Python {@code switch_active}): the leaving Active is
+     * cleared of every effect, both moves ride one Retreat bracket.
+     */
+    public boolean switchActive(String pid, CardEntity newActive) {
+        var activeArea = board().area(pid, "activePokemonArea");
+        var bench = board().area(pid, "bench");
+        CardEntity old = board().activePokemon(pid);
+        if (activeArea == null || bench == null || old == null || newActive == null || newActive.parent != bench) return false;
+        boolean hadConditions = !old.conditions().isEmpty();
+        ops.clearPokemonState(old);
+        String gid = ops.gameId();
+        if (hadConditions) {
+            queue(Msgs.entityIdDataEffect(gid, "Target", old.entityId), null, GameSequence.REMOVE_SPECIAL_CONDITION);
+            queue(Msgs.conditionAttribute(gid, old), null, GameSequence.REMOVE_SPECIAL_CONDITION);
+        }
+        int slot = Board.benchSlotOf(newActive);
+        board().moveCard(newActive.entityId, activeArea.entityId);
+        board().moveCard(old.entityId, bench.entityId, slot);
+        try {
+            ops.turnState().markMovedToActive(newActive.entityId);
+        } catch (UnsupportedOperationException ignored) {
+            // test stubs without turn state
+        }
+        queue(Msgs.entityIdDataEffect(gid, "Retreating", old.entityId), null, GameSequence.RETREAT);
+        queue(Msgs.entityIdDataEffect(gid, "NewActive", newActive.entityId), null, GameSequence.RETREAT);
+        queue(Msgs.entityMoved(board(), newActive.entityId, activeArea.entityId, 0), null, GameSequence.RETREAT);
+        queue(Msgs.entityMoved(board(), old.entityId, bench.entityId, slot), null, GameSequence.RETREAT);
+        return true;
+    }
+
+    /**
+     * Effect-driven evolution (Python {@code evolve_pokemon}): bypasses the may-evolve rules, introduces a deck-sourced
+     * card to both viewers, then one Evolve bracket (From/Into + moves); damage carries over.
+     */
+    public boolean evolvePokemon(CardEntity target, CardEntity evolution) {
+        if (target == null || evolution == null || !(target.parent instanceof com.ptcgo.revival.game.model.PlayArea area)) return false;
+        int slot = Board.benchSlotOf(target);
+        int damageTaken = Math.max(0, ops.maxHp(target) - target.hp());
+        String gid = ops.gameId();
+        CardEntity evoForIntro = evolution;
+        if (!board().moveCard(evolution.entityId, area.entityId, slot)) return false;
+        List<Map<String, Object>> moves = new ArrayList<>();
+        moves.add(Msgs.entityIdDataEffect(gid, "From", target.entityId));
+        moves.add(Msgs.entityIdDataEffect(gid, "Into", evolution.entityId));
+        moves.add(Msgs.entityMoved(board(), evolution.entityId, area.entityId, slot));
+        for (var attachment : new ArrayList<>(target.children)) {
+            int position = evolution.children.size();
+            board().attachCard(attachment.entityId, evolution.entityId);
+            moves.add(Msgs.entityMoved(board(), attachment.entityId, evolution.entityId, position));
+        }
+        int position = evolution.children.size();
+        board().attachCard(target.entityId, evolution.entityId);
+        moves.add(Msgs.entityMoved(board(), target.entityId, evolution.entityId, position));
+        target.set(Attr.HP, target.maxHp());
+        if (damageTaken > 0) evolution.set(Attr.HP, Math.max(0, ops.maxHp(evolution) - damageTaken));
+        queue(Msgs.entityIntroduced(gid, evoForIntro), null, GameSequence.SERIAL_SEQUENCE);
+        queue(new Msgs.NestedSequence(GameSequence.EVOLVE, moves), null, GameSequence.SERIAL_SEQUENCE);
+        if (damageTaken > 0) {
+            queue(Msgs.hpAttribute(gid, evolution, ops.maxHp(evolution)));
+            queue(Msgs.hpAttribute(gid, target, ops.maxHp(target)));
+        }
+        try {
+            ops.turnState().markEnteredPlay(evolution.entityId);
+        } catch (UnsupportedOperationException ignored) {
+            // test stubs without turn state
+        }
+        boolean hadConditions = !target.conditions().isEmpty();
+        ops.clearPokemonState(target);
+        if (hadConditions) {
+            queue(Msgs.entityIdDataEffect(gid, "Target", target.entityId), null, GameSequence.REMOVE_SPECIAL_CONDITION);
+            queue(Msgs.conditionAttribute(gid, target), null, GameSequence.REMOVE_SPECIAL_CONDITION);
+        }
+        if (evolution.hp() <= 0 && !knockouts.contains(evolution)) knockouts.add(evolution);
+        return true;
+    }
+
+    /** Whether a Pokemon is evolved with its previous stage underneath (Python {@code devolvable}). */
+    public static CardEntity previousStage(CardEntity pokemon) {
+        if (pokemon == null) return null;
+        String from = pokemon.getString(Attr.EVOLUTION_LOGIC_FROM);
+        if (from == null || from.isEmpty()) return null;
+        for (var c : pokemon.children) {
+            if (c instanceof CardEntity ce && ce.isPokemon() && from.equals(ce.getString(Attr.EVOLUTION_LOGIC_NAME))) return ce;
+        }
+        return null;
+    }
+
+    /**
+     * One devolution step (Python {@code devolve_pokemon(steps=1)}): the top evolution card goes to its owner's
+     * {@code destination} and the previous stage takes the spot with the damage. Returns the removed card or null.
+     */
+    public CardEntity devolvePokemon(CardEntity pokemon, String destination) {
+        CardEntity prev = previousStage(pokemon);
+        if (prev == null || !(pokemon.parent instanceof com.ptcgo.revival.game.model.PlayArea area)) return null;
+        var dest = board().area(pokemon.owningPlayerId, destination);
+        if (dest == null) return null;
+        String gid = ops.gameId();
+        int damageTaken = Math.max(0, ops.maxHp(pokemon) - pokemon.hp());
+        int slot = Board.benchSlotOf(pokemon);
+        List<Map<String, Object>> inner = new ArrayList<>();
+        inner.add(Msgs.entityIdDataEffect(gid, "From", pokemon.entityId));
+        inner.add(Msgs.entityIdDataEffect(gid, "Into", prev.entityId));
+        board().moveCard(prev.entityId, area.entityId, slot);
+        inner.add(Msgs.entityMoved(board(), prev.entityId, area.entityId, slot));
+        for (var other : new ArrayList<>(pokemon.children)) {
+            int position = prev.children.size();
+            board().attachCard(other.entityId, prev.entityId);
+            inner.add(Msgs.entityMoved(board(), other.entityId, prev.entityId, position));
+        }
+        int position = dest.children.size();
+        board().moveCard(pokemon.entityId, dest.entityId);
+        inner.add(Msgs.entityMoved(board(), pokemon.entityId, dest.entityId, position));
+        ops.clearPokemonState(pokemon);
+        pokemon.set(Attr.HP, pokemon.maxHp());
+        int prevMax = ops.maxHp(prev);
+        int prevHp = Math.max(0, prevMax - damageTaken);
+        prev.set(Attr.HP, prevHp);
+        inner.add(Msgs.attributeModified(gid, prev.entityId, Attr.HP, prevHp, prevMax));
+        inner.add(Msgs.hpAttribute(gid, pokemon, pokemon.maxHp()));
+        queue(new Msgs.NestedSequence(GameSequence.DEVOLVE, inner), null, GameSequence.SERIAL_SEQUENCE);
+        knockouts.remove(pokemon);
+        if (prevHp <= 0 && !knockouts.contains(prev)) knockouts.add(prev);
+        return pokemon;
+    }
+
+    /** Discards the Stadium in play to its owner's discard pile (Python {@code discard_stadium}). */
+    public CardEntity discardStadium() {
+        CardEntity stadium = stadiumInPlay();
+        if (stadium == null) return null;
+        String owner = stadium.owningPlayerId != null ? stadium.owningPlayerId : playerId;
+        var discard = board().area(owner, "discard");
+        if (discard == null) return null;
+        int position = discard.children.size();
+        if (!board().moveCard(stadium.entityId, discard.entityId)) return null;
+        queue(Msgs.entityMoved(board(), stadium.entityId, discard.entityId, position));
+        return stadium;
     }
 }

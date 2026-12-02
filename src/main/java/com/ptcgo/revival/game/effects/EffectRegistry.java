@@ -42,7 +42,28 @@ public final class EffectRegistry {
         }
     }
 
+    /**
+     * An attack a Pokemon Tool grants its holder (Python {@code granted_abilities} on a PokemonToolCardDef): the PIE row
+     * the client shows, which holders may use it, and the behaviour.
+     */
+    public record GrantedAttack(String rowJson, java.util.function.Predicate<com.ptcgo.revival.game.model.CardEntity> holderCondition,
+                                AttackSpec spec) {
+        public com.fasterxml.jackson.databind.JsonNode row() {
+            try {
+                return new com.fasterxml.jackson.databind.ObjectMapper().readTree(rowJson);
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException("bad granted attack row", e);
+            }
+        }
+
+        public String abilityId() {
+            return row().path("abilityID").asText();
+        }
+    }
+
     private final Map<String, AttackSpec> attacks = new HashMap<>();
+    private final Map<String, List<GrantedAttack>> grantedByTool = new HashMap<>();
+    private final java.util.Set<String> grantedIds = new java.util.HashSet<>();
     private final Map<String, TrainerSpec> trainers = new HashMap<>();
     private final Map<String, AbilitySpec> abilities = new HashMap<>();
     private final List<DamageModifier> damageModifiers = new CopyOnWriteArrayList<>();
@@ -55,6 +76,27 @@ public final class EffectRegistry {
     public EffectRegistry attack(String abilityId, AttackSpec spec) {
         attacks.put(abilityId.toLowerCase(Locale.ROOT), spec);
         return this;
+    }
+
+    /** Registers a tool-granted attack: offered only while the holder passes the condition. */
+    public EffectRegistry grantedAttack(String toolGuid, GrantedAttack granted) {
+        grantedByTool.computeIfAbsent(toolGuid.toLowerCase(Locale.ROOT), k -> new ArrayList<>()).add(granted);
+        String id = granted.abilityId().toLowerCase(Locale.ROOT);
+        grantedIds.add(id);
+        AttackSpec s = granted.spec();
+        PlayCondition holderOk = (board, turn, playerId, card) -> granted.holderCondition().test(card)
+                && (s.condition() == null || s.condition().test(board, turn, playerId, card));
+        attacks.put(id, new AttackSpec(s.effect(), holderOk, s.usableFirstTurn(), s.usableDespiteConditions(), s.usableFromBench()));
+        return this;
+    }
+
+    /** The attacks a tool grants (empty when none). */
+    public List<GrantedAttack> grantedBy(String toolGuid) {
+        return toolGuid == null ? List.of() : grantedByTool.getOrDefault(toolGuid.toLowerCase(Locale.ROOT), List.of());
+    }
+
+    public boolean isGrantedAttackId(String abilityId) {
+        return abilityId != null && grantedIds.contains(abilityId.toLowerCase(Locale.ROOT));
     }
 
     public EffectRegistry trainer(String cardGuid, TrainerSpec spec) {

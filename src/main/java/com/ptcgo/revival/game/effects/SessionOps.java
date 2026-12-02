@@ -54,4 +54,46 @@ public interface SessionOps {
     default void lockRetreat(CardEntity target) {
         throw new UnsupportedOperationException("lockRetreat is not supported by this SessionOps");
     }
+
+    // ---- engine services used by the richer attack effects (the SWSH7 batch). Test stubs may leave them unsupported.
+
+    /** The full turn state (locks, ledgers, temporary passives). */
+    default com.ptcgo.revival.game.engine.TurnState turnState() {
+        throw new UnsupportedOperationException("turnState is not supported by this SessionOps");
+    }
+
+    /** Damage modifiers in force: the registry's plus live temporary passives. */
+    default List<DamageModifier> damageModifiers() {
+        return registry().damageModifiers();
+    }
+
+    /** Button dialog (Python {@code prompt_player_choice}); returns the picked index. */
+    default int promptChoice(String playerId, String prompt, List<String> buttons) {
+        return 0;
+    }
+
+    /**
+     * Card browser showing {@code display} (a superset of {@code cards}) with only {@code cards} selectable (Python
+     * {@code prompt_card_chooser(display_cards=...)}).
+     */
+    default List<CardEntity> pickCards(String playerId, String sourceId, List<CardEntity> cards, List<CardEntity> display,
+                                       int count, int minimum, String prompt) {
+        return pickCards(playerId, sourceId, cards, count, minimum, prompt);
+    }
+
+    /** The player who took the first turn. */
+    default String firstPlayerId() {
+        return board().firstPlayerId;
+    }
+
+    /** Clears every effect that ends when a Pokemon leaves the Active spot or play (Python clear_pokemon_effects). */
+    default void clearPokemonState(CardEntity pokemon) {
+        conditions().clear(pokemon.entityId);
+        pokemon.setConditions(List.of());
+    }
+
+    /** Bench capacity for a player. */
+    default int benchCapacity(String playerId) {
+        return 5;
+    }
 }

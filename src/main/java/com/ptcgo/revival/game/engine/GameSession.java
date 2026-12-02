@@ -674,6 +674,34 @@ public final class GameSession implements SessionOps {
         if (f != null && !f.isDone()) f.complete(action);
     }
 
+    @Override
+    public void clearPokemonState(CardEntity pokemon) {
+        clearPokemonEffects(pokemon);
+    }
+
+    @Override
+    public int promptChoice(String playerId, String promptText, List<String> buttons) {
+        return promptChoice(playerId, promptText, buttons, null);
+    }
+
+    @Override
+    public int benchCapacity(String playerId) {
+        return BENCH_CAPACITY;
+    }
+
+    @Override
+    public String firstPlayerId() {
+        return firstPlayerId;
+    }
+
+    /** Registry modifiers plus every live temporary passive, adapted to its carrier. */
+    @Override
+    public List<com.ptcgo.revival.game.effects.DamageModifier> damageModifiers() {
+        List<com.ptcgo.revival.game.effects.DamageModifier> out = new ArrayList<>(registry.damageModifiers());
+        out.addAll(com.ptcgo.revival.game.effects.TempPassive.modifiers(turn.livePassives(), board::card));
+        return out;
+    }
+
     /** Button dialog (CustomChoiceRequired); returns the picked button index. AI players pick the first. */
     int promptChoice(String playerId, String promptText, List<String> buttons, String sortType) {
         GamePlayer player = players.get(playerId);
@@ -793,13 +821,20 @@ public final class GameSession implements SessionOps {
     @Override
     public List<CardEntity> pickCards(String playerId, String sourceId, List<CardEntity> cards, int count, int minimum,
                                       String promptText) {
-        if (cards.isEmpty() || count <= 0) return List.of();
+        return pickCards(playerId, sourceId, cards, List.of(), count, minimum, promptText);
+    }
+
+    @Override
+    public List<CardEntity> pickCards(String playerId, String sourceId, List<CardEntity> cards, List<CardEntity> display,
+                                      int count, int minimum, String promptText) {
+        if ((cards.isEmpty() && display.isEmpty()) || count <= 0) return List.of();
         List<String> valid = new ArrayList<>();
         Map<String, Object> reveal = new LinkedHashMap<>();
         for (CardEntity c : cards) {
             valid.add(c.entityId);
             reveal.put(c.entityId, c.serializeAttributes());
         }
+        for (CardEntity c : display) reveal.putIfAbsent(c.entityId, c.serializeAttributes());
         if (players.get(playerId).isAi()) {
             List<CardEntity> out = new ArrayList<>(cards.subList(0, Math.min(count, cards.size())));
             return out;
@@ -825,7 +860,7 @@ public final class GameSession implements SessionOps {
         info.put("numberToSelect", count);
         info.put("minimumToSelect", minToSelect);
         info.put("forced", forced);
-        String src = sourceId != null ? sourceId : cards.get(0).entityId;
+        String src = sourceId != null ? sourceId : (cards.isEmpty() ? display.get(0) : cards.get(0)).entityId;
         List<String> picked = runPickOffer(playerId, src, info, SelectionKind.COMPOSITE_REVEAL.wire(), valid, count,
                 Math.min(minToSelect, valid.size()), forced);
         List<CardEntity> out = new ArrayList<>();
@@ -1518,6 +1553,11 @@ public final class GameSession implements SessionOps {
             String a = activeId;
             runUnit(() -> beginTurn(a));
             runPlayerTurn(activeId);
+            if (turn.extraTurnPending) {
+                // Yoga Loop: the same player goes again and Pokemon Checkup is skipped.
+                turn.extraTurnPending = false;
+                continue;
+            }
             waitForConnectionResume();
             runUnit(() -> runPokemonCheckup(a));
             activeId = opponentId(activeId);
@@ -1741,6 +1781,34 @@ public final class GameSession implements SessionOps {
         if (!board.attachCard(card.entityId, targetId)) return;
         LOG.info("[Session {}] {} attached tool {} to {}.", gameId, players.get(pid).screenName(), card, targetId);
         sendPlaySequence(pid, GameSequence.PLAY_CARD, List.of(moved(card.entityId, targetId, position)), List.of(card));
+        refreshGrantedAttacks(target);
+    }
+
+    /**
+     * Rebuilds a Pokemon's PIE_ABILITIES as its own rows plus every attack its attached tools grant (Python
+     * {@code refresh_granted_abilities}) and broadcasts the attribute when it changed, so the panel can show them.
+     */
+    void refreshGrantedAttacks(CardEntity pokemon) {
+        if (pokemon == null || !pokemon.isPokemon()) return;
+        com.fasterxml.jackson.databind.node.ArrayNode rows = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
+        for (JsonNode row : pokemon.pieAbilities()) {
+            if (!registry.isGrantedAttackId(row.path("abilityID").asText(""))) rows.add(row.deepCopy());
+        }
+        for (var child : pokemon.children) {
+            if (child instanceof CardEntity tool && tool.isTrainer()) {
+                for (var g : registry.grantedBy(tool.card.guid())) rows.add(g.row());
+            }
+        }
+        // Python with_sort_order: abilities first, then attacks, each keeping printed order.
+        List<Integer> ranked = new ArrayList<>();
+        for (int i = 0; i < rows.size(); i++) if (!"Attack".equals(rows.get(i).path("abilityType").asText())) ranked.add(i);
+        for (int i = 0; i < rows.size(); i++) if ("Attack".equals(rows.get(i).path("abilityType").asText())) ranked.add(i);
+        for (int rank = 0; rank < ranked.size(); rank++) {
+            ((com.fasterxml.jackson.databind.node.ObjectNode) rows.get(ranked.get(rank))).put("sortOrder", rank);
+        }
+        if (rows.equals(pokemon.get(Attr.PIE_ABILITIES))) return;
+        pokemon.set(Attr.PIE_ABILITIES, rows);
+        broadcastStandalone(Msgs.attributeModified(gameId, pokemon.entityId, Attr.PIE_ABILITIES, rows, rows));
     }
 
     /** Evolves the target: the evolution takes its slot, the old stack tucks underneath. */
@@ -1800,6 +1868,8 @@ public final class GameSession implements SessionOps {
             for (CardEntity e : List.of(card, target)) broadcastStandalone(Msgs.hpAttribute(gameId, e, maxHp(e)));
         }
         turn.markEnteredPlay(card.entityId);
+        refreshGrantedAttacks(target);
+        refreshGrantedAttacks(card);
         LOG.info("[Session {}] {} evolved {} into {}.", gameId, players.get(pid).screenName(), target.entityId, card.entityId);
         // Condition markers clear on evolve.
         if (clearPokemonEffects(target)) {
@@ -1820,6 +1890,7 @@ public final class GameSession implements SessionOps {
         String id = pokemon.entityId;
         turn.attackLocks.keySet().removeIf(k -> k.startsWith(id + "|"));
         turn.retreatLocks.remove(id);
+        turn.clearEntityEffects(id);
         turn.damageTaken.remove(id);
         turn.damageTakenLastTurn.remove(id);
         turn.becameActiveTurn.remove(id);
@@ -2046,7 +2117,7 @@ public final class GameSession implements SessionOps {
             LOG.warn("[Session {}] Retreat without a valid new Active ({}); re-offering.", gameId, targetIds);
             return;
         }
-        int cost = Math.max(0, card.getInt(Attr.RETREAT_COST, 0));
+        int cost = LegalActions.effectiveRetreatCost(board, turn, card);
         int paid = 0;
         for (String eid : discardIds) {
             CardEntity e = board.card(eid);
@@ -2094,6 +2165,9 @@ public final class GameSession implements SessionOps {
         LOG.info("[Session {}] {} attacks with '{}'.", gameId, players.get(pid).screenName(), title);
         // Confusion flip FIRST: a failed attack never happened for locks and once-per-game bookkeeping.
         if (card.conditions().contains(Attr.CONFUSED) && !resolveConfusionFlip(pid, card)) return true;
+        // Smokescreen-family check, also before any bookkeeping: a cancelled attack never happened.
+        Object[] flipCheck = turn.attackFlipCheck(card.entityId);
+        if (flipCheck != null && !resolveAttackAttemptFlip(pid, card, (String) flipCheck[1], (Integer) flipCheck[0])) return true;
 
         if (title.endsWith("-GX")) turn.gxAttackUsed.add(pid);
         EffectContext ctx = new EffectContext(this, pid, card, actionId, title, printed, true);
@@ -2173,6 +2247,21 @@ public final class GameSession implements SessionOps {
         return false;
     }
 
+    /** Smokescreen flip before attacking: any tails and the attack does not happen (the turn still ends). */
+    private boolean resolveAttackAttemptFlip(String pid, CardEntity attacker, String title, int coins) {
+        List<Integer> flips = new ArrayList<>();
+        for (int i = 0; i < Math.max(1, coins); i++) flips.add(rng.nextBoolean() ? 0 : 1);
+        boolean heads = flips.stream().allMatch(f -> f == 0);
+        int h = (int) flips.stream().filter(f -> f == 0).count();
+        statAdd(pid, "headsflipped", h);
+        statAdd(pid, "tailsflipped", flips.size() - h);
+        sendSequenceAll(GameSequence.POKE_ABILITY, List.of(Msgs.coinFlip(gameId, flips,
+                title == null || title.isEmpty() ? "Attack Check" : title,
+                heads ? "Attack proceeds!" : "The attack didn't happen!", attacker.entityId)));
+        pause(2500);
+        return heads;
+    }
+
     /** Lowers HP by {@code amount} bypassing the damage pipeline (counters, not attack damage); true if it KOs. */
     private boolean applyRawDamage(CardEntity pokemon, int amount, GameSequence bracket) {
         int remaining = Math.max(0, pokemon.hp() - amount);
@@ -2215,7 +2304,12 @@ public final class GameSession implements SessionOps {
         Map<String, Integer> awards = new LinkedHashMap<>();
         for (CardEntity p : knocked) {
             if (p.owningPlayerId == null) continue;
-            awards.merge(opponentId(p.owningPlayerId), prizeValue(p), Integer::sum);
+            int extra = 0;
+            for (var installed : turn.livePassives()) {
+                CardEntity carrier = board.card(installed.carrierId());
+                if (carrier != null) extra += installed.passive().extraPrizes(p, carrier);
+            }
+            awards.merge(opponentId(p.owningPlayerId), prizeValue(p) + extra, Integer::sum);
         }
         List<String> promotions = new ArrayList<>();
         for (CardEntity pokemon : knocked) {
