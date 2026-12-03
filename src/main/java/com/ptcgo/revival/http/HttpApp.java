@@ -61,22 +61,20 @@ public final class HttpApp implements AutoCloseable {
 
     private final Config config;
     private final Services services;
-    private final Path bundleDir;
-    private BundleStore bundles;
+    private final com.ptcgo.revival.bundles.BundleService bundles;
     private HttpServer server;
 
     public HttpApp(Services services) {
-        this(services, services.config().bundleDir);
+        this(services, com.ptcgo.revival.bundles.BundleService.fromConfig(services.config(), services.catalog()));
     }
 
-    HttpApp(Services services, Path bundleDir) {
+    public HttpApp(Services services, com.ptcgo.revival.bundles.BundleService bundles) {
         this.services = services;
         this.config = services.config();
-        this.bundleDir = bundleDir;
+        this.bundles = bundles;
     }
 
     public int start(int port) throws IOException {
-        bundles = BundleStore.load(bundleDir);
         server = HttpServer.create(new InetSocketAddress(port), 0);
         server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         server.createContext("/", this::dispatch);
@@ -167,38 +165,48 @@ public final class HttpApp implements AutoCloseable {
     }
 
     /**
-     * Bundle files from PTCGO_BUNDLE_DIR, matched by file name and only when listed in its manifest.
-     * Unlisted names, and any path with a {@code ..} segment, answer 404 with an empty body as Python does.
-     * An unlisted {@code *.unity3d} falls back to the plain asset directory (the pre-bundle behaviour).
+     * Asset bundles, natively (Python handle_manifest_version / handle_asset_manifest / handle_cdn_asset): the
+     * manifest version, the gzipped asset manifest, and {@code *.unity3d} files matched by name, including the
+     * virtual per-type card bundles and Android-retagged bytes. Missing bundles answer an empty 404.
      */
     private void serveBundle(HttpExchange ex, String urlPath) throws IOException {
-        String name = urlPath.substring(urlPath.lastIndexOf('/') + 1);
-        boolean traversal = Arrays.asList(urlPath.split("/")).contains("..");
-        Optional<BundleStore.Entry> entry = traversal ? Optional.empty() : bundles.find(name);
-        if (entry.isEmpty()) {
-            if (!traversal && name.endsWith(".unity3d") && assetFile(urlPath) != null) {
-                serveAsset(ex, urlPath);
-            } else {
-                notFoundEmpty(ex);
-            }
+        boolean android = urlPath.toLowerCase(java.util.Locale.ROOT).contains("/android/");
+        if (urlPath.endsWith("manifest.version")) {
+            respond(ex, 200, "application/json", String.valueOf(bundles.manifestVersion(android)).getBytes(StandardCharsets.UTF_8));
             return;
         }
-        Path file = bundles.file(entry.get());
-        if (!Files.isRegularFile(file) || Files.size(file) != entry.get().size()) {
-            LOG.warn("[HTTP] Bundle {} is missing or does not match its manifest size", name);
+        if (urlPath.endsWith(".manifest")) {
+            respond(ex, 200, "application/x-gzip", bundles.manifestGzip(android));
+            return;
+        }
+        if (Arrays.asList(urlPath.split("/")).contains("..")) {
             notFoundEmpty(ex);
             return;
         }
-        String type;
-        if (name.endsWith(".unity3d")) {
-            type = "application/vnd.unity";
-            ex.getResponseHeaders().set("Cache-Control", "public, max-age=31536000");
-        } else if (name.endsWith(".manifest")) {
-            type = "application/x-gzip";
-        } else {
-            type = "application/json"; // manifest.version: Python answers the version as JSON
+        com.ptcgo.revival.bundles.BundleService.Served served;
+        try {
+            served = bundles.serve(urlPath);
+        } catch (RuntimeException e) {
+            LOG.error("[HTTP] Bundle {} failed", urlPath, e);
+            served = null;
         }
-        respond(ex, 200, type, Files.readAllBytes(file));
+        if (served == null) {
+            notFoundEmpty(ex);
+            return;
+        }
+        ex.getResponseHeaders().set("Cache-Control", "public, max-age=31536000");
+        if (served.file() != null) {
+            ex.getResponseHeaders().set("Content-Type", "application/vnd.unity");
+            boolean head = "HEAD".equals(ex.getRequestMethod());
+            ex.sendResponseHeaders(200, head ? -1 : Files.size(served.file()));
+            if (!head) {
+                try (OutputStream os = ex.getResponseBody()) {
+                    Files.copy(served.file(), os);
+                }
+            }
+            return;
+        }
+        respond(ex, 200, "application/vnd.unity", served.bytes());
     }
 
     private static void notFoundEmpty(HttpExchange ex) throws IOException {
