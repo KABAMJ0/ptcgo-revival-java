@@ -159,6 +159,38 @@ public final class StarterContent {
         return granted;
     }
 
+    /** Grant the three default Theme lists to returning accounts as well as new ones. */
+    public void grantDefaultThemeDecks(String accountId) throws SQLException {
+        Tx.run(db, c -> {
+            try (var claim = c.prepareStatement("INSERT INTO product_claims (account_id, product_guid) VALUES (?,?) "
+                        + "ON CONFLICT(account_id, product_guid) DO NOTHING");
+                 var insert = c.prepareStatement("INSERT INTO decks (id, account_id, name, deck_data, is_avatar) "
+                        + "VALUES (?,?,?,?,0) ON CONFLICT(id) DO NOTHING")) {
+                for (String slug : List.of("electric-charge", "mystic-melody", "steel-guard")) {
+                    String guid = Uuid5.of(Uuid5.NAMESPACE_URL, "ptcgo:deck:" + slug + "-theme").toString();
+                    ShopProduct product = products.byGuid(guid);
+                    if (product == null || !product.themeLegal() || product.contents().size() != 60) continue;
+                    String key = "ptcgo:default-theme:" + accountId + ":" + slug.replace('-', '_');
+                    String deckId = Uuid5.of(Uuid5.NAMESPACE_URL, key).toString();
+                    claim.setString(1, accountId);
+                    claim.setString(2, key);
+                    if (claim.executeUpdate() == 0) continue;
+                    ObjectNode deck = ShopRepository.deckData(product, deckId);
+                    deck.withArray("attributes").addObject().put("name", 201280).put("value", true);
+                    insert.setString(1, deckId);
+                    insert.setString(2, accountId);
+                    insert.setString(3, product.name());
+                    insert.setString(4, deck.toString());
+                    if (insert.executeUpdate() == 0) continue; // already granted by the Python server
+                    Map<String, Integer> counts = new HashMap<>();
+                    for (String card : product.contents()) counts.merge(card, 1, Integer::sum);
+                    for (var entry : counts.entrySet()) Tx.addCopies(c, accountId, entry.getKey(), 0, entry.getValue());
+                }
+            }
+            return null;
+        });
+    }
+
     private static void saveDeck(Connection c, String accountId, ObjectNode deck) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO decks (id, account_id, name, deck_data, is_avatar) VALUES (?,?,?,?,0) "
                 + "ON CONFLICT(id) DO UPDATE SET account_id=excluded.account_id, name=excluded.name, deck_data=excluded.deck_data, is_avatar=0")) {

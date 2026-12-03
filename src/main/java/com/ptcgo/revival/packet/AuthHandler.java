@@ -155,6 +155,7 @@ public final class AuthHandler implements PacketHandler {
             LOG.info("[TCP] [{}] User '{}' authenticated.", c.remoteAddress(), account.username());
 
             var services = c.services();
+            if (services.starter() != null) services.starter().grantDefaultThemeDecks(id);
             services.players().wallet(id); // login creates the wallet, as the Python Player does
             // Anchor the ladder animation to current points BEFORE building attributes, so a relog never replays it.
             services.progression().anchorVersusAnimation(services.players(), id);
