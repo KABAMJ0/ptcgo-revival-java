@@ -35,6 +35,18 @@ public final class PlayerRepository {
         return db;
     }
 
+    public java.util.Set<String> beatenTrainers(String accountId) throws SQLException {
+        var wins = new java.util.HashSet<String>();
+        try (var c = db.connect(); var query = c.prepareStatement(
+                "SELECT opponent_key FROM trainer_challenge_progress WHERE account_id=? AND wins>0")) {
+            query.setString(1, accountId);
+            try (var rows = query.executeQuery()) {
+                while (rows.next()) wins.add(rows.getString(1));
+            }
+        }
+        return wins;
+    }
+
     public record Wallet(int coins, int gems, int tickets) {}
 
     public record DeckRow(String id, String accountId, String name, JsonNode deckData, boolean avatar,

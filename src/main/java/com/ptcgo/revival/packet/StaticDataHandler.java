@@ -56,9 +56,9 @@ public final class StaticDataHandler implements PacketHandler {
         });
         m.put("CakeRequestWeeklyLeaderboardRewards", (c, v, rid, f) ->
                 c.send("CakeWeeklyLeaderboardRewards", Map.of("rewards", List.of()), rid));
-        m.put("LogClientError", (c, v, rid, f) -> LOG.warn("[TCP] [{}] CLIENT ERROR {} (logID={}): {}", c.remoteAddress(),
+        m.put("LogClientError", (c, v, rid, f) -> LOG.warn("[TCP] [{}] CLIENT ERROR {} (logID={}): {}\ndebugInfo={}", c.remoteAddress(),
                 v == null ? "?" : v.path("name").asText("UnknownError"), v == null ? "?" : v.path("logID").asText(""),
-                v == null ? "" : v.path("reason").asText("")));
+                v == null ? "" : v.path("reason").asText(""), v == null ? "" : v.path("debugInfo")));
         return m;
     }
 

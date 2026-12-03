@@ -27,7 +27,8 @@ public final class ContentHandler implements PacketHandler {
         m.put("GetNotifications", ContentHandler::notifications);
         m.put("GetAchievements", (c, v, rid, f) -> c.send("ListAchievements", Map.of("achievements", List.of()), rid));
         m.put("GetProtobufScenarios", (c, v, rid, f) -> c.sendRaw(
-                ProtoEnvelope.wrap(ScenarioEncoder.MESSAGE_NAME, ScenarioEncoder.allScenarios()), rid, WargFlags.PROTOBUF));
+                ProtoEnvelope.wrap(ScenarioEncoder.MESSAGE_NAME, ScenarioEncoder.allScenarios(
+                        c.account() == null ? java.util.Set.of() : c.services().players().beatenTrainers(c.account().accountId()))), rid, WargFlags.PROTOBUF));
         return m;
     }
 

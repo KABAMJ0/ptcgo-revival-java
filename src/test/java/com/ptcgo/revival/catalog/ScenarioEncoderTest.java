@@ -2,19 +2,16 @@ package com.ptcgo.revival.catalog;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.HexFormat;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 class ScenarioEncoderTest {
-    /** all_scenarios.hex is the output of the Python handler (handle_get_protobuf_scenarios) for the same data. */
     @Test
-    void matchesPythonByteForByte() throws Exception {
-        String expected;
-        try (InputStream in = getClass().getResourceAsStream("/oracle/all_scenarios.hex")) {
-            expected = new String(in.readAllBytes(), StandardCharsets.UTF_8).trim();
-        }
-        assertEquals(expected, HexFormat.of().formatHex(ScenarioEncoder.allScenarios()));
+    void matchesPythonFreshAccountScenarioResponse() throws Exception {
+        byte[] response = ScenarioEncoder.allScenarios(Set.of());
+        assertEquals("e88e06f14961facf4422a1a20d4a7408f07d01ee7b72f7ee5d762dff54376871",
+                HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(response)));
     }
 }

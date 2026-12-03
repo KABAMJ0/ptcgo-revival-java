@@ -51,6 +51,17 @@ public final class Database {
                         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
                     )""");
             st.execute("""
+                    CREATE TABLE IF NOT EXISTS trainer_challenge_progress (
+                        id INTEGER PRIMARY KEY,
+                        account_id VARCHAR NOT NULL,
+                        league_key VARCHAR DEFAULT '',
+                        opponent_key VARCHAR DEFAULT '',
+                        wins INTEGER DEFAULT 0,
+                        losses INTEGER DEFAULT 0,
+                        rewarded BOOLEAN DEFAULT 0,
+                        UNIQUE(account_id, league_key, opponent_key))
+                    """);
+            st.execute("""
                     CREATE TABLE IF NOT EXISTS wallets (
                         account_id VARCHAR NOT NULL PRIMARY KEY REFERENCES accounts (account_id),
                         coins INTEGER NOT NULL DEFAULT 1000,
