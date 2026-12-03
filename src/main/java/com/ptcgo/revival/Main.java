@@ -70,6 +70,9 @@ public final class Main {
             else auto.run();
             return;
         }
+        var avatarPayload = com.ptcgo.revival.catalog.AvatarScan.scan(
+                List.of(cfg.bundleDir, cfg.externalCacheDir));
+        if (avatarPayload != null) catalog.payloads().put("avatar_archetypes", avatarPayload);
         ThemeDecks themes = ThemeDecks.load(cfg.catalogDir);
         // Server-wide card bans (an admin table in the Python server) are not ported: nothing is banned.
         FormatManager formats = FormatManager.load(cfg.catalogDir, catalog, themes, guid -> false, System::currentTimeMillis);

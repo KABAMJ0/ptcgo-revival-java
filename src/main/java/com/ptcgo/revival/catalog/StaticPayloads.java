@@ -21,6 +21,10 @@ public final class StaticPayloads {
         this.dir = dir;
     }
 
+    public void put(String name, JsonNode payload) {
+        cache.put(name, Optional.of(payload));
+    }
+
     /** The parsed file ({@code name} without ".json"), or empty if it was not exported. */
     public Optional<JsonNode> get(String name) {
         return cache.computeIfAbsent(name, n -> {
