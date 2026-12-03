@@ -86,12 +86,38 @@ public final class HttpApp implements AutoCloseable {
     private void dispatch(HttpExchange ex) throws IOException {
         try {
             String path = ex.getRequestURI().getPath();
+            LOG.info("[HTTP] {} {} host={}", ex.getRequestMethod(), path, ex.getRequestHeaders().getFirst("Host"));
             if (path.equals("/health")) {
                 json(ex, Map.of("status", "ok"));
             } else if (path.endsWith("sso/login")) {
                 casLogin(ex);
             } else if (path.endsWith("messaging/manifest.json")) {
                 json(ex, Map.of("cdn_url", base(ex) + "/", "messaging", List.of()));
+            } else if (path.endsWith("dynamic_config.json") || path.endsWith("config.json")) {
+                String b = base(ex);
+                Map<String, Object> cfg = new LinkedHashMap<>();
+                cfg.put("hostName", b + "/cas");
+                cfg.put("AssetURL", b + "/");
+                cfg.put("collectorURL", b + "/collector/");
+                cfg.put("helpButtonDestination", b + "/help/");
+                cfg.put("localizedSignup", b + "/signup/");
+                cfg.put("serviceID", "pokemon_tcgo");
+                cfg.put("bacgroundRelease", "lobby");
+                json(ex, cfg);
+            } else if (path.endsWith("motd.json")) {
+                String text = "Welcome to PTCGO Revival, an unofficial fan-run community server. It is not affiliated with Nintendo or The Pok\u00e9mon Company. Have fun and play fair!";
+                Map<String, Object> motd = new LinkedHashMap<>();
+                motd.put("message", Map.of("en", text, "en_US", text, "en_UK", text));
+                motd.put("urgency", "High");
+                motd.put("date", System.currentTimeMillis());
+                json(ex, motd);
+            } else if (path.endsWith("placeholder.png")) {
+                respond(ex, 200, "image/png", java.util.HexFormat.of().parseHex(
+                        "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000b4944415478da6360000000020001737501180000000049454e44ae426082"));
+            } else if (path.endsWith("eula/en_us_agreement_pc.txt") || path.endsWith("privacypolicy/en_us_privacy_policy_pc.txt")) {
+                Path f = config.assetDir.resolve("eula").resolve(path.endsWith("agreement_pc.txt") ? "en_us_agreement_pc.txt" : "en_us_privacy_policy_pc.txt");
+                if (Files.isRegularFile(f)) respond(ex, 200, "text/plain; charset=utf-8", Files.readAllBytes(f));
+                else respond(ex, 404, "text/plain", "Not found".getBytes(StandardCharsets.UTF_8));
             } else if (path.endsWith("manifest.json")) {
                 json(ex, patchManifest(ex));
             } else if (path.endsWith("manifest.version") || path.endsWith(".manifest") || path.endsWith(".unity3d")) {
