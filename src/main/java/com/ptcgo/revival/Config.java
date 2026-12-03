@@ -31,7 +31,7 @@ public final class Config {
     public final boolean prepareBundles = !env("PTCGO_PREPARE_BUNDLES", "1").equals("0");
     public final Path keystorePath = Path.of(env("PTCGO_KEYSTORE", "certs/server.p12"));
     public final String keystorePassword = env("PTCGO_KEYSTORE_PASSWORD", "changeit");
-    public final int clientVersion = Integer.parseInt(env("PTCGO_CLIENT_VERSION", "5788"));
+    public final int clientVersion = Integer.parseInt(env("PTCGO_CLIENT_VERSION", "5815"));
     /** Idle limit once logged in / before login (seconds). */
     public final int idleTimeoutSeconds = (int) Double.parseDouble(env("PTCGO_IDLE_TIMEOUT", "240"));
     public final int preauthTimeoutSeconds = (int) Double.parseDouble(env("PTCGO_PREAUTH_TIMEOUT", "60"));
