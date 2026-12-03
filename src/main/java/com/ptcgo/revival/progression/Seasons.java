@@ -45,8 +45,25 @@ public final class Seasons {
     private final LongSupplier clockMs;
 
     public Seasons(List<Season> seasons, LongSupplier clockMs) {
-        this.seasons = seasons;
+        this.seasons = seasons.stream().map(s -> withRewardTrack(s, seasons)).toList();
         this.clockMs = clockMs;
+    }
+
+    private static Season withRewardTrack(Season season, List<Season> seasons) {
+        if (!season.raw().path("tiers").isEmpty()) return season;
+        Season donor = seasons.stream().filter(s -> !s.raw().path("tiers").isEmpty())
+                .min(java.util.Comparator.comparingLong(s -> Math.abs(s.startTime() - season.startTime())))
+                .orElse(null);
+        if (donor == null) return season;
+        ObjectNode raw = season.raw().deepCopy();
+        raw.set("tiers", donor.raw().get("tiers"));
+        return new Season(season.seasonId(), season.startTime(), season.endTime(), season.description(), raw);
+    }
+
+    private static void addDisplayTier(ArrayNode tiers) {
+        ObjectNode tokens = JSON.createObjectNode().put("name", "Tokens").put("rewardType", "Tokens")
+                .put("rewardAmount", 100).put("rewardCurrency", "prizeTrainerCoin");
+        tiers.addObject().putObject("rewards").putArray("10").add(reward(tokens, 0));
     }
 
     public static Seasons loadBundled() {
@@ -88,7 +105,7 @@ public final class Seasons {
             ObjectNode f = JSON.createObjectNode();
             f.put("seasonID", "Season1").put("startTime", 1).put("endTime", 4102444800000L);
             f.putObject("description").put("id", "PTCGO Revival Season");
-            f.putArray("tiers");
+            addDisplayTier(f.putArray("tiers"));
             f.put("resetRewardID", "");
             return f;
         }
@@ -108,6 +125,7 @@ public final class Seasons {
                 for (int i = 0; i < ordered.size(); i++) out.add(reward(ordered.get(i), i));
             });
         }
+        if (tiers.isEmpty()) addDisplayTier(tiers);
         p.put("resetRewardID", s.raw().path("resetRewardID").asText(""));
         return p;
     }

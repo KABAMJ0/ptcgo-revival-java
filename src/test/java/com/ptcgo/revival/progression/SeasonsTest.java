@@ -40,8 +40,23 @@ class SeasonsTest {
     }
 
     @Test
+    void activeSeasonBorrowsNearestRewardTrackForDisplayAndPayouts() throws Exception {
+        JsonNode raw = JSON.readTree("""
+                [{"seasonID":"old","startTime":1,"endTime":5,"tiers":[{"rewards":{"5":[]}}]},
+                 {"seasonID":"near","startTime":6,"endTime":9,"tiers":[{"rewards":{"10":[{"rewardAmount":100}]}}]},
+                 {"seasonID":"active","startTime":10,"endTime":20,"tiers":[]}]
+                """);
+        Seasons s = Seasons.parse(raw, () -> 15L);
+        assertEquals("active", s.activeId());
+        assertEquals(100, s.clientPayload(Catalog.empty()).at("/tiers/0/rewards/10/0/rewardAmount").intValue());
+        assertEquals(100, s.active().thresholds().get(10).getFirst().path("rewardAmount").intValue());
+        assertTrue(raw.get(2).get("tiers").isEmpty());
+    }
+
+    @Test
     void emptySeasonListGivesFallbackPayload() {
         JsonNode p = new Seasons(java.util.List.of(), () -> 0L).clientPayload(Catalog.empty());
         assertEquals("Season1", p.get("seasonID").asText());
+        assertEquals(100, p.at("/tiers/0/rewards/10/0/rewardAmount").intValue());
     }
 }
