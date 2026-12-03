@@ -19,7 +19,7 @@ Update this file when a subsystem changes status. Mark `done` only after `mvn -q
 | Card effects | `game/card_effects/`, `game/scripts/cards/` | partial | `game/match/EffectRegistry` (seam), `game/effects/{AttackEffects,BatchOneAttacks}` | batch 1: 15 attacks; batch 2: 20 attacks |
 | V-UNION, LEGEND, bench attacks | `game/session/vunion.py`, `legends.py` | todo | — | not in the match core yet |
 | Tournament matches | `game/tournaments/live.py` | partial | `tournament/` | runner seam still `UNAVAILABLE`; needs wiring to `VersusModule` |
-| Asset bundles (`manifest.version`, `*.manifest`, `*.unity3d`) | `server/http_server.py`, `server/manifest_manager.py` | todo | — | needs UnityPy equivalent or a pre-export step |
+| Asset bundles (`manifest.version`, `*.manifest`, `*.unity3d`) | `server/http_server.py`, `server/manifest_manager.py` | done | UnityFormatTest, BundleRoutesTest, AutoBundleTest, RealBundlesTest | native Java (`unity/`, `bundles/`); foil mask generation not ported |
 | Tutorial, league play | `handlers/{tutorial,league}.py` | todo | — | league needs the engine |
 | Admin panel and HTTP admin API | `server/admin*.py` | todo | — | |
 | MariaDB/MySQL support | `database/connection.py` | todo | — | SQLite only so far |

@@ -34,12 +34,23 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 
 public final class Main {
+    static com.ptcgo.revival.bundles.AutoBundle autoBundle(Config cfg, Catalog catalog) {
+        java.util.LinkedHashSet<String> bases = new java.util.LinkedHashSet<>(List.of(cfg.clientBaseUrl(null),
+                "http://" + cfg.publicHost + ":" + cfg.httpPort, "http://127.0.0.1:8000"));
+        return new com.ptcgo.revival.bundles.AutoBundle(cfg.assetDir, cfg.bundleDir, cfg.templateDir, cfg.assetMapFile,
+                new ArrayList<>(bases), catalog);
+    }
+
     public static void main(String[] args) throws Exception {
         Config cfg = new Config();
         if (args.length > 0 && args[0].equals("--gen-cert")) {
             String host = args.length > 1 ? args[1] : cfg.publicHost;
             TlsContexts.generate(cfg, host, true);
             System.out.println("Wrote " + cfg.keystorePath + " for " + host);
+            return;
+        }
+        if (args.length > 0 && args[0].equals("--strip-bundles")) {
+            com.ptcgo.revival.bundles.BundleService.stripStaleBundles(cfg.bundleDir);
             return;
         }
         Database db = new Database(cfg);
@@ -51,6 +62,12 @@ public final class Main {
             var admin = accounts.create(args[1], args.length > 2 ? args[2] : "password", true);
             if (admin.isPresent()) shop.starter.grant(admin.get().accountId());
             System.out.println(admin.isPresent() ? "Created admin " + args[1] : "Username already exists");
+            return;
+        }
+        if (args.length > 0 && args[0].equals("--build-bundles")) { // --build-bundles [SET ...]: no server, just bundles
+            var auto = autoBundle(cfg, catalog);
+            if (args.length > 1) auto.generateCardBundles(new java.util.HashSet<>(List.of(args).subList(1, args.length)));
+            else auto.run();
             return;
         }
         ThemeDecks themes = ThemeDecks.load(cfg.catalogDir);
@@ -77,7 +94,13 @@ public final class Main {
         groups.addAll(tournaments.handlers());
         groups.addAll(versus.handlers());
         PacketRouter router = new PacketRouter(groups);
-        try (HttpApp http = new HttpApp(services);
+        // Asset bundles, all in Java (Python auto_bundle + strip_stale_bundles + prepare_virtual_bundles).
+        if (cfg.autoBundle) autoBundle(cfg, catalog).run();
+        com.ptcgo.revival.bundles.BundleService.stripStaleBundles(cfg.bundleDir);
+        com.ptcgo.revival.bundles.BundleService bundles = com.ptcgo.revival.bundles.BundleService.fromConfig(cfg, catalog);
+        bundles.refresh();
+        if (cfg.prepareBundles) bundles.prepareVirtualBundles();
+        try (HttpApp http = new HttpApp(services, bundles);
              GameServer game = new GameServer(services, router, TlsContexts.serverContext(cfg))) {
             http.start(cfg.httpPort);
             game.start(cfg.tcpPort);
