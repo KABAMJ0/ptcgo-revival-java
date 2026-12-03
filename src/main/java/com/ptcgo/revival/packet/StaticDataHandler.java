@@ -43,6 +43,22 @@ public final class StaticDataHandler implements PacketHandler {
         m.put("GetTimeLockedArchetypes", (c, v, rid, f) -> c.send("TimeLockedArchetypes",
                 Map.of("currentServerTime", System.currentTimeMillis() / 1000, "timeLockedArchetypes", Map.of()), rid));
         m.put("GetProtobufAllAvatarArchetypesList", StaticDataHandler::avatars);
+        m.put("GetGuidOverride", (c, v, rid, f) -> c.send("NoGuidOverride", Map.of(), rid));
+        m.put("SetClientSetting", (c, v, rid, f) -> {
+            Map<String, Object> res = new LinkedHashMap<>();
+            res.put("key", v == null ? null : v.get("key"));
+            res.put("value", v == null ? null : v.get("value"));
+            c.send("ClientSettingSet", res, rid);
+        });
+        m.put("ViewMyLots", (c, v, rid, f) -> {
+            c.send("MyLotsRetrievedCount", Map.of("count", 0), rid);
+            c.send("MyLotsRetrieved", Map.of("lots", List.of(), "offers", List.of()), 0);
+        });
+        m.put("CakeRequestWeeklyLeaderboardRewards", (c, v, rid, f) ->
+                c.send("CakeWeeklyLeaderboardRewards", Map.of("rewards", List.of()), rid));
+        m.put("LogClientError", (c, v, rid, f) -> LOG.warn("[TCP] [{}] CLIENT ERROR {} (logID={}): {}", c.remoteAddress(),
+                v == null ? "?" : v.path("name").asText("UnknownError"), v == null ? "?" : v.path("logID").asText(""),
+                v == null ? "" : v.path("reason").asText("")));
         return m;
     }
 
