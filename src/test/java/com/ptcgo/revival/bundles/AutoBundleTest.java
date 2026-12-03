@@ -77,6 +77,29 @@ class AutoBundleTest {
     }
 
     @Test
+    void buildsWithoutArtAndReplacesOnlyTheNewlyAvailableImage() throws Exception {
+        Path assets = root.resolve("assets"), cache = assets.resolve("bundleCache"), templates = root.resolve("templates");
+        template(templates.resolve("card_bundle/" + AutoBundle.SUBDIR + "/__data"), "GXToken.template");
+        var cards = new java.util.ArrayList<Catalog.Card>();
+        for (int n : List.of(1, 2)) {
+            var attrs = new ObjectMapper().createObjectNode();
+            attrs.putObject("10510").put("type", "string").put("value", Integer.toString(n));
+            cards.add(new Catalog.Card("card-" + n, "TST", "Card " + n, "TST", n, "pokemon",
+                    List.of(), List.of(), attrs));
+        }
+        var auto = new AutoBundle(assets, cache, templates, root.resolve("map.json"), List.of(), Catalog.of(cards));
+        Path data = cache.resolve("en_US_TST/" + AutoBundle.SUBDIR + "/__data");
+        assertEquals(1, auto.generateCardBundles(null));
+        assertEquals(List.of("missing_art"), textures(data));
+        Path real = assets.resolve("cards/TST/Real_1.png");
+        png(real, 20, 28, Color.BLUE);
+        Files.setLastModifiedTime(real, FileTime.fromMillis(1));
+        assertEquals(1, auto.generateCardBundles(null));
+        assertTrue(textures(data).containsAll(List.of("001", "missing_art")));
+        assertEquals(0, auto.generateCardBundles(null));
+    }
+
+    @Test
     void landingNamesFollowPython() {
         assertEquals("summer_event_landingpage", AutoBundle.landingAssetName("Summer Event.png"));
         assertEquals("cafe_landingpage", AutoBundle.landingAssetName("Café.png"));

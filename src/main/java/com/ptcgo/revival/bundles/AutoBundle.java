@@ -1,5 +1,6 @@
 package com.ptcgo.revival.bundles;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -25,6 +26,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.SortedSet;
+import java.util.TreeSet;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -252,7 +256,7 @@ public final class AutoBundle {
             return -1;
         }
         Path templateFile = ManifestBuilder.bundleFile(template);
-        if (templateFile == null || !Files.isDirectory(cards)) return 0;
+        if (templateFile == null) return 0;
         Files.createDirectories(bundleCache);
         Map<String, Catalog.Card> bySetNumber = new HashMap<>();
         if (catalog != null) for (Catalog.Card c : catalog.cards()) bySetNumber.put(c.setCode() + "#" + c.collectorNumber(), c);
@@ -260,7 +264,7 @@ public final class AutoBundle {
         Map<String, Map<String, Path>> sets = new TreeMap<>();
         Map<String, Map<String, Map<String, Path>>> foils = new TreeMap<>();
         List<Path> setDirs;
-        try (Stream<Path> s = Files.list(cards)) {
+        try (Stream<Path> s = Files.isDirectory(cards) ? Files.list(cards) : Stream.empty()) {
             setDirs = s.filter(Files::isDirectory).sorted().toList();
         }
         for (Path setDir : setDirs) {
@@ -310,20 +314,45 @@ public final class AutoBundle {
                 }
             }
         }
+        Map<String, SortedSet<String>> absent = new TreeMap<>();
+        if (catalog != null) for (Catalog.Card card : catalog.cards()) {
+            String set = card.stringAttribute(10020);
+            if (set == null || set.isBlank()) set = card.setCode();
+            if (onlySets != null && !onlySets.contains(set)) continue;
+            JsonNode image = card.attribute(10510);
+            if (image == null || !image.asText().matches("[0-9]+")) continue;
+            String name = String.format(Locale.ROOT, "%03d", image.asInt());
+            var art = sets.computeIfAbsent(set, k -> new TreeMap<>());
+            var missing = absent.computeIfAbsent(set, k -> new TreeSet<>());
+            if (!art.containsKey(name)) missing.add(name);
+            if (card.boolAttribute(IS_SPECIAL_ENERGY)) {
+                if (!art.containsKey(name + "_energypip")) missing.add(name + "_energypip");
+                if (!art.containsKey(name + "_energyicon")) missing.add(name + "_energyicon");
+            } else if (card.intAttribute(TRAINER_TYPE, -1) == 4 || card.intAttribute(TRAINER_TYPE, -1) == 5) {
+                if (!art.containsKey(name + "_toolpip")) missing.add(name + "_toolpip");
+            }
+        }
+        var assetIndex = ManifestBuilder.loadAssetMap(assetMapFile);
         byte[] templateBytes = null;
         int built = 0;
         for (var e : sets.entrySet()) {
-            if (needsBuild("en_US_" + e.getKey(), e.getValue())) {
+            String name = "en_US_" + e.getKey();
+            List<String> missing = List.copyOf(absent.getOrDefault(e.getKey(), java.util.Collections.emptySortedSet()));
+            Path receipt = bundleCache.resolve(name).resolve(SUBDIR).resolve("placeholder-assets.txt");
+            boolean changed = Files.exists(receipt) ? !Files.readAllLines(receipt).equals(missing) : !missing.isEmpty();
+            if (changed || needsBuild(name, e.getValue(), missing, assetIndex)) {
                 if (templateBytes == null) templateBytes = Files.readAllBytes(templateFile);
-                built += build("en_US_" + e.getKey(), e.getValue(), templateBytes, false);
+                int count = build(name, e.getValue(), templateBytes, false, missing);
+                if (count > 0) atomicWrite(receipt, String.join("\n", missing).getBytes(StandardCharsets.UTF_8));
+                built += count;
             }
         }
         for (var s : foils.entrySet()) {
             for (var k : s.getValue().entrySet()) {
                 String name = "en_US_" + s.getKey() + "_wp_" + k.getKey() + "_Foil2";
-                if (needsBuild(name, k.getValue())) {
+                if (needsBuild(name, k.getValue(), List.of(), assetIndex)) {
                     if (templateBytes == null) templateBytes = Files.readAllBytes(templateFile);
-                    built += build(name, k.getValue(), templateBytes, true);
+                    built += build(name, k.getValue(), templateBytes, true, List.of());
                 }
             }
         }
@@ -331,18 +360,19 @@ public final class AutoBundle {
         return built;
     }
 
-    private boolean needsBuild(String bundleName, Map<String, Path> mapping) throws IOException {
+    private boolean needsBuild(String bundleName, Map<String, Path> mapping, List<String> missing,
+                               Map<String, List<String>> assetIndex) throws IOException {
         Path data = bundleCache.resolve(bundleName).resolve(SUBDIR).resolve("__data");
         if (!Files.isRegularFile(data)) return true;
-        List<String> existing = ManifestBuilder.loadAssetMap(assetMapFile).get(bundleName);
-        if (existing == null || !existing.containsAll(mapping.keySet())) return true;
+        Set<String> existing = new java.util.HashSet<>(assetIndex.getOrDefault(bundleName, List.of()));
+        if (!existing.containsAll(mapping.keySet()) || !existing.containsAll(missing)) return true;
         long built = mtime(data);
         for (Path p : mapping.values()) if (Files.exists(p) && mtime(p) > built) return true;
         return false;
     }
 
-    private int build(String bundleName, Map<String, Path> mapping, byte[] template, boolean keepSize) {
-        LOG.info("[AutoBundle] Generating bundle '{}' ({} assets)...", bundleName, mapping.size());
+    private int build(String bundleName, Map<String, Path> mapping, byte[] template, boolean keepSize, List<String> missing) {
+        LOG.info("[AutoBundle] Generating bundle '{}' ({} images, {} placeholder aliases)...", bundleName, mapping.size(), missing.size());
         try {
             List<BundleBuilder.Image> images = new ArrayList<>();
             for (var e : mapping.entrySet()) {
@@ -352,12 +382,13 @@ public final class AutoBundle {
                     LOG.warn("[AutoBundle] Skipping {}: {}", e.getValue(), ex.toString());
                 }
             }
-            byte[] data = BundleBuilder.cardSet(template, bundleName, images, keepSize);
+            byte[] data = BundleBuilder.cardSet(template, bundleName, images, keepSize, missing);
             Path out = bundleCache.resolve(bundleName).resolve(SUBDIR).resolve("__data");
             Files.createDirectories(out.getParent());
             atomicWrite(out, data);
             List<String> names = new ArrayList<>();
             for (BundleBuilder.Image i : images) names.add(i.assetName());
+            names.addAll(missing);
             updateAssetMap(bundleName, names);
             return 1;
         } catch (IOException | RuntimeException e) {

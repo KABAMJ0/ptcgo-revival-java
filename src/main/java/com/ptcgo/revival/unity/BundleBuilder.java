@@ -140,6 +140,12 @@ public final class BundleBuilder {
      * {@code keepSize}), template textures are dropped, the CAB is renamed after the bundle.
      */
     public static byte[] cardSet(byte[] template, String bundleName, List<Image> images, boolean keepSize) {
+        return cardSet(template, bundleName, images, keepSize, List.of());
+    }
+
+    /** Missing-art aliases share a single small texture, including in mixed real/placeholder sets. */
+    public static byte[] cardSet(byte[] template, String bundleName, List<Image> images, boolean keepSize,
+                                 List<String> missing) {
         BundleOps.Loaded l = BundleOps.load(template);
         Proto p = prototype(l);
         Map<String, Object> protoTex = l.file.readTree(p.texture());
@@ -155,6 +161,21 @@ public final class BundleBuilder {
             long id = append(l, p, img.assetName(), sized);
             Map<String, Object> info = infoFor(p.info(), id);
             for (String alias : cardAliases(img.assetName(), bundleName)) mappings.add(new Object[] {alias, info});
+        }
+        if (!missing.isEmpty()) {
+            int side = 32;
+            var tile = new java.awt.image.BufferedImage(side, side, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+            for (int y = 0; y < side; y++) {
+                for (int x = 0; x < side; x++) {
+                    int color = ((x / 8 + y / 8) % 2 == 0) ? 0xff455568 : 0xff394858;
+                    tile.setRGB(x, y, color);
+                }
+            }
+            long id = append(l, p, "missing_art", Images.fromImage(tile));
+            var info = infoFor(p.info(), id);
+            for (String name : missing) {
+                for (String alias : cardAliases(name, bundleName)) mappings.add(new Object[] {alias, info});
+            }
         }
         List<Object[]> container = new ArrayList<>();
         for (Object[] e : BundleOps.container(p.bundle())) {
